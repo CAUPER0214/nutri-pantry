@@ -1,0 +1,98 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: none;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.apple-card {
+  @apply bg-white dark:bg-[#1C1C1E] rounded-[22px] shadow-[0_2px_10px_rgba(28,28,30,0.04)] dark:shadow-none border border-black/[0.03] dark:border-white/[0.06];
+}
+
+.apple-glass {
+  @apply bg-[#F7F5F2]/85 dark:bg-black/85 backdrop-blur-xl;
+}
+
+.safe-pb {
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 80px);
+}
+
+.safe-bottom-bar {
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 10px);
+}
+
+.spring-morph {
+  transition: all 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Tactile Apple button press & bounce feedback */
+.tap-feedback {
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease, opacity 150ms ease, box-shadow 180ms ease;
+}
+.tap-feedback:active {
+  transform: scale(0.92);
+}
+
+@keyframes popSuccess {
+  0% {
+    transform: scale(0.86);
+  }
+  55% {
+    transform: scale(1.07);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-pop {
+  animation: popSuccess 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes toastSlideDown {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -18px) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.animate-toast {
+  animation: toastSlideDown 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes sheetSlideUp {
+  0% {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-sheet-up {
+  animation: sheetSlideUp 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
