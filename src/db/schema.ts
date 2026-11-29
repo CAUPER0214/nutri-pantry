@@ -140,6 +140,10 @@ export interface StockAdjustment {
   deltaQty: number; // negative for loss/calibration reduction
   reason: 'spoilage' | 'audit' | 'bone_peel' | 'bottle_empty';
   lossCost: number;
+  /** Exact batches touched so any calibration/write-off can be cleanly reverted */
+  batchAllocations?: BatchAllocation[];
+  /** Snapshot of batch state before positive adjustment for exact undo */
+  createdBatchId?: string;
   note?: string;
   createdAt: string;
 }

@@ -7,7 +7,7 @@ import { round1 } from './nutrition';
 export interface DailyScienceTargets {
   bmrKcal: number;
   expenditureKcal: number;
-  expenditureSource: 'watch' | 'formula';
+  expenditureSource: 'watch' | 'adaptive' | 'formula';
   targetDeficitKcal: number; // positive number means deficit (e.g., 400), negative means surplus
   targetIntakeKcal: number;
   targetProteinG: number;
@@ -65,9 +65,19 @@ export function computeAdaptiveTDEE(
   if (windowWeights.length < 6) return { adaptiveTdee: null, note: null };
 
   // Compare first 3 weights average vs last 3 weights average to suppress water noise
-  const firstAvg = windowWeights.slice(0, 3).reduce((s, x) => s + x.weightKg!, 0) / 3;
-  const lastAvg = windowWeights.slice(-3).reduce((s, x) => s + x.weightKg!, 0) / 3;
+  const first3 = windowWeights.slice(0, 3);
+  const last3 = windowWeights.slice(-3);
+  const firstAvg = first3.reduce((s, x) => s + x.weightKg!, 0) / 3;
+  const lastAvg = last3.reduce((s, x) => s + x.weightKg!, 0) / 3;
   const deltaKg = lastAvg - firstAvg;
+
+  const toDayNum = (iso: string) => {
+    const [yy, mm, dd] = iso.split('-').map(Number);
+    return Math.floor(Date.UTC(yy, mm - 1, dd) / 86400000);
+  };
+  const firstMidDay = first3.reduce((s, x) => s + toDayNum(x.date), 0) / 3;
+  const lastMidDay = last3.reduce((s, x) => s + toDayNum(x.date), 0) / 3;
+  const realDaySpan = Math.max(4, Math.round(lastMidDay - firstMidDay));
 
   const dailyKcalMap = new Map<string, number>();
   for (const l of logs) {
@@ -80,8 +90,7 @@ export function computeAdaptiveTDEE(
   const avgIntake =
     Array.from(dailyKcalMap.values()).reduce((s, v) => s + v, 0) / dailyKcalMap.size;
 
-  const daySpan = Math.max(7, windowWeights.length);
-  const inferred = Math.round(avgIntake - (deltaKg * 7700) / daySpan);
+  const inferred = Math.round(avgIntake - (deltaKg * 7700) / realDaySpan);
   if (inferred < 1000 || inferred > 5000) return { adaptiveTdee: null, note: null };
 
   const direction =
@@ -100,7 +109,8 @@ export function calculateDailyTargets(
   todayMetric: DailyMetric | undefined,
   allMetrics: DailyMetric[],
   allLogs: DietLog[],
-  targetDate: string
+  targetDate: string,
+  options?: { skipAdaptive?: boolean }
 ): DailyScienceTargets {
   const { latestWeight, trendWeight } = computeTrendWeight(allMetrics, targetDate);
   const currentWeightKg = todayMetric?.weightKg ?? latestWeight ?? 68;
@@ -108,8 +118,13 @@ export function calculateDailyTargets(
 
   const bmrKcal = calculateBMR(settings, weightForFormula);
 
+  const { adaptiveTdee, note } =
+    settings.adaptiveCalibrationEnabled && !options?.skipAdaptive
+      ? computeAdaptiveTDEE(allMetrics, allLogs, targetDate)
+      : { adaptiveTdee: null, note: null };
+
   let expenditureKcal: number;
-  let expenditureSource: 'watch' | 'formula' = 'formula';
+  let expenditureSource: 'watch' | 'adaptive' | 'formula' = 'formula';
 
   if (
     todayMetric &&
@@ -119,6 +134,9 @@ export function calculateDailyTargets(
     const active = todayMetric.watchActiveKcal || 0;
     expenditureKcal = Math.round(resting + active + (todayMetric.manualExerciseKcal || 0));
     expenditureSource = 'watch';
+  } else if (settings.adaptiveCalibrationEnabled && adaptiveTdee !== null) {
+    expenditureKcal = Math.round(adaptiveTdee + (todayMetric?.manualExerciseKcal || 0));
+    expenditureSource = 'adaptive';
   } else {
     expenditureKcal = Math.round(bmrKcal * settings.activityFactor + (todayMetric?.manualExerciseKcal || 0));
   }
@@ -152,10 +170,6 @@ export function calculateDailyTargets(
   // Water target: weight * mlPerKg + bonus for high active burn
   const activeBonusMl = (todayMetric?.watchActiveKcal ?? 0) >= 400 ? 350 : 0;
   const targetWaterMl = Math.round((weightForFormula * settings.waterMlPerKg + activeBonusMl) / 50) * 50;
-
-  const { adaptiveTdee, note } = settings.adaptiveCalibrationEnabled
-    ? computeAdaptiveTDEE(allMetrics, allLogs, targetDate)
-    : { adaptiveTdee: null, note: null };
 
   return {
     bmrKcal,
@@ -248,43 +262,70 @@ export function evaluateMicronutrients(
 }
 
 /**
- * Find clearly low micronutrients and recommend foods — PRIORITIZING items currently in stock in the user's pantry!
+ * Find clearly low micronutrients and recommend foods — PRIORITIZING edible items currently in stock!
+ * Excludes condiments so we never recommend eating 150g of soy sauce or salt.
  */
 export function buildNutrientSuggestions(
   statuses: NutrientStatus[],
   foodItems: FoodItem[],
   batches: StockBatch[],
-  maxAlerts = 2
+  maxAlerts = 2,
+  options?: { suppressDaily?: boolean }
 ): NutrientSuggestion[] {
   const lowItems = statuses
-    .filter((s) => !s.def.isUpperLimit && s.status === 'low')
+    .filter((s) => {
+      if (s.def.isUpperLimit || s.status !== 'low') return false;
+      if (options?.suppressDaily && s.def.cycle === 'daily') return false;
+      return true;
+    })
     .sort((a, b) => a.pct - b.pct)
     .slice(0, maxAlerts);
 
   return lowItems.map((nutrient) => {
     const key = nutrient.def.key;
 
-    // 1. First priority: user's pantry items with remaining stock > 0
+    // 1. First priority: user's pantry edible items (excluding condiments) with remaining stock > 0
     const inStockFoods = foodItems
-      .filter((item) => !item.isArchived && (item.nutrition.micros[key] || 0) > 0)
+      .filter(
+        (item) =>
+          !item.isArchived &&
+          item.itemRole !== 'condiment' &&
+          item.categoryId !== 'condiments' &&
+          (item.nutrition.micros[key] || 0) > 0
+      )
       .map((item) => {
         const stock = getItemStockSummary(batches, item.id);
+        const rawVal = item.nutrition.micros[key] || 0;
+        const typicalPortion =
+          item.basisMode === 'perServing'
+            ? 1
+            : item.unit === 'ml'
+              ? 250
+              : 150;
+        const portionContribution =
+          item.basisMode === 'perServing' ? rawVal * typicalPortion : (rawVal * typicalPortion) / 100;
         return {
           foodItemId: item.id,
           name: item.name,
           remainingQty: stock.remainingQty,
           unit: item.unit,
-          per100Val: item.nutrition.micros[key] || 0,
+          per100Val: rawVal,
+          _score: portionContribution,
         };
       })
       .filter((x) => x.remainingQty > 0)
-      .sort((a, b) => b.per100Val - a.per100Val)
-      .slice(0, 2);
+      .sort((a, b) => b._score - a._score)
+      .slice(0, 2)
+      .map(({ _score: _omit, ...rest }) => rest);
 
-    // 2. Fallback: built-in offline Chinese food DB (excluding items already suggested from stock)
+    // 2. Fallback: built-in offline Chinese food DB (excluding condiments & items already suggested)
     const inStockNames = new Set(inStockFoods.map((f) => f.name));
     const catalogFoods = CHINA_FOOD_DB.filter(
-      (ref) => (ref.micros[key] || 0) > 0 && !inStockNames.has(ref.name)
+      (ref) =>
+        ref.itemRole !== 'condiment' &&
+        ref.categoryId !== 'condiments' &&
+        (ref.micros[key] || 0) > 0 &&
+        !inStockNames.has(ref.name)
     )
       .sort((a, b) => (b.micros[key] || 0) - (a.micros[key] || 0))
       .slice(0, 2)
@@ -300,45 +341,41 @@ export function buildNutrientSuggestions(
   });
 }
 
-/** Parse clipboard payload from iOS Shortcut ("同步手表数据") */
+/** Parse clipboard payload from iOS Shortcut ("同步手表数据" — Energy ONLY, weight is manually logged) */
 export interface WatchSyncPayload {
   date?: string;
   restingKcal?: number;
   activeKcal?: number;
-  weightKg?: number;
 }
 
 export function parseWatchClipboardText(raw: string): WatchSyncPayload | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  // 1. Try JSON format: {"resting":1620,"active":480,"weight":68.4,"date":"2026-11-28"}
+  // 1. Try JSON format: {"resting":1620,"active":480,"date":"2026-11-28"}
   try {
     const obj = JSON.parse(trimmed);
     if (obj && typeof obj === 'object') {
       const restingKcal = Number(obj.resting ?? obj.restingKcal ?? obj.basal ?? 0) || undefined;
       const activeKcal = Number(obj.active ?? obj.activeKcal ?? 0) || undefined;
-      const weightKg = Number(obj.weight ?? obj.weightKg ?? 0) || undefined;
       const date = typeof obj.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(obj.date) ? obj.date : undefined;
-      if (restingKcal || activeKcal || weightKg) {
-        return { date, restingKcal, activeKcal, weightKg };
+      if (restingKcal !== undefined || activeKcal !== undefined) {
+        return { date, restingKcal, activeKcal };
       }
     }
   } catch {
     // Fallback to labeled text parsing
   }
 
-  // 2. Fallback plain text: "静息 1620 活动 480 体重 68.4"
+  // 2. Fallback plain text: "静息 1620 活动 480"
   const restM = trimmed.match(/(?:静息|基础|resting)[^\d]*(\d+(?:\.\d+)?)/i);
   const actM = trimmed.match(/(?:活动|运动|active)[^\d]*(\d+(?:\.\d+)?)/i);
-  const wtM = trimmed.match(/(?:体重|weight)[^\d]*(\d+(?:\.\d+)?)/i);
 
   const restingKcal = restM ? Math.round(parseFloat(restM[1])) : undefined;
   const activeKcal = actM ? Math.round(parseFloat(actM[1])) : undefined;
-  const weightKg = wtM ? round1(parseFloat(wtM[1])) : undefined;
 
-  if (restingKcal || activeKcal || weightKg) {
-    return { restingKcal, activeKcal, weightKg };
+  if (restingKcal !== undefined || activeKcal !== undefined) {
+    return { restingKcal, activeKcal };
   }
   return null;
 }

@@ -160,11 +160,69 @@ export async function exportFullBackup(): Promise<FullBackupPayload> {
   };
 }
 
-/** Restore complete database from a versioned JSON backup */
-export async function importFullBackup(payload: FullBackupPayload): Promise<void> {
-  if (!payload || payload.app !== 'nutri-pantry-pwa' || !payload.data) {
+export interface BackupSummary {
+  exportedAt: string;
+  schemaVersion: number;
+  foodCount: number;
+  batchCount: number;
+  dietLogCount: number;
+  metricCount: number;
+  recipeCount: number;
+}
+
+/** Validate a parsed JSON backup object before allowing restore */
+export function validateBackupPayload(raw: unknown): FullBackupPayload {
+  if (!raw || typeof raw !== 'object') {
     throw new Error('无效的备份文件格式，请选择本应用导出的 JSON 备份。');
   }
+  const payload = raw as Partial<FullBackupPayload>;
+  if (payload.app !== 'nutri-pantry-pwa' || !payload.data || typeof payload.data !== 'object') {
+    throw new Error('无效的备份文件格式，请选择本应用导出的 JSON 备份。');
+  }
+  if (typeof payload.schemaVersion === 'number' && payload.schemaVersion > CURRENT_SCHEMA_VERSION) {
+    throw new Error(
+      `该备份来自更新版本（v${payload.schemaVersion}），请先升级应用后再导入。`
+    );
+  }
+  const tableKeys = [
+    'categories',
+    'foodItems',
+    'stockBatches',
+    'recipes',
+    'mealPreps',
+    'dietLogs',
+    'stockAdjustments',
+    'shoppingItems',
+    'dailyMetrics',
+    'userSettings',
+  ] as const;
+
+  for (const key of tableKeys) {
+    const val = payload.data[key];
+    if (val !== undefined && !Array.isArray(val)) {
+      throw new Error(`备份文件数据损坏（字段 ${key} 格式异常），已阻止导入以保护本机数据。`);
+    }
+  }
+
+  return payload as FullBackupPayload;
+}
+
+export function summarizeBackupPayload(payload: FullBackupPayload): BackupSummary {
+  const d = payload.data;
+  return {
+    exportedAt: payload.exportedAt || '未知时间',
+    schemaVersion: payload.schemaVersion || 1,
+    foodCount: d.foodItems?.length ?? 0,
+    batchCount: d.stockBatches?.length ?? 0,
+    dietLogCount: d.dietLogs?.length ?? 0,
+    metricCount: d.dailyMetrics?.length ?? 0,
+    recipeCount: d.recipes?.length ?? 0,
+  };
+}
+
+/** Restore complete database from a versioned JSON backup */
+export async function importFullBackup(rawPayload: FullBackupPayload): Promise<void> {
+  const payload = validateBackupPayload(rawPayload);
 
   await db.transaction(
     'rw',

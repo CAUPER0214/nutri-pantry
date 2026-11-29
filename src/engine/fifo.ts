@@ -1,4 +1,4 @@
-import type { BatchAllocation, DietLog, StockBatch } from '../db/schema';
+import type { BatchAllocation, DietLog, MealPrep, StockBatch } from '../db/schema';
 import { round2 } from './nutrition';
 
 export interface FifoDeductionResult {
@@ -96,6 +96,7 @@ export function refundFifoAllocations(
 
 /**
  * Recalculate cost snapshots for all diet logs referencing a batch whose price was edited.
+ * Preserves any unmatched fallback cost (e.g. when consumption exceeded recorded stock).
  */
 export function recalculateLogsForBatchPriceChange(
   logs: DietLog[],
@@ -106,6 +107,9 @@ export function recalculateLogsForBatchPriceChange(
 
   for (const log of logs) {
     let changed = false;
+
+    const oldAllocsCost = round2(log.batchAllocations.reduce((s, x) => s + x.cost, 0));
+    const extraFallbackCost = Math.max(0, round2(log.cost - oldAllocsCost));
 
     const newAllocs = log.batchAllocations.map((a) => {
       if (a.batchId !== batchId) return a;
@@ -121,6 +125,9 @@ export function recalculateLogsForBatchPriceChange(
     if (log.components?.length) {
       newComponents = log.components.map((comp) => {
         let compChanged = false;
+        const oldCompAllocsCost = round2(comp.batchAllocations.reduce((s, x) => s + x.cost, 0));
+        const compFallbackCost = Math.max(0, round2(comp.cost - oldCompAllocsCost));
+
         const compAllocs = comp.batchAllocations.map((a) => {
           if (a.batchId !== batchId) return a;
           compChanged = true;
@@ -132,13 +139,13 @@ export function recalculateLogsForBatchPriceChange(
           };
         });
         if (!compChanged) return comp;
-        const compCost = round2(compAllocs.reduce((s, x) => s + x.cost, 0));
+        const compCost = round2(compAllocs.reduce((s, x) => s + x.cost, 0) + compFallbackCost);
         return { ...comp, batchAllocations: compAllocs, cost: compCost };
       });
     }
 
     if (changed) {
-      const totalCost = round2(newAllocs.reduce((s, x) => s + x.cost, 0));
+      const totalCost = round2(newAllocs.reduce((s, x) => s + x.cost, 0) + extraFallbackCost);
       updatedLogs.push({
         ...log,
         batchAllocations: newAllocs,
@@ -149,6 +156,43 @@ export function recalculateLogsForBatchPriceChange(
   }
 
   return updatedLogs;
+}
+
+/**
+ * Recalculate totalCost and batchAllocations for meal preps referencing an edited batch.
+ */
+export function recalculateMealPrepsForBatchPriceChange(
+  preps: MealPrep[],
+  batchId: string,
+  newUnitPrice: number
+): MealPrep[] {
+  const updated: MealPrep[] = [];
+
+  for (const prep of preps) {
+    let changed = false;
+    const oldAllocsCost = round2(prep.batchAllocations.reduce((s, x) => s + x.cost, 0));
+    const extraFallbackCost = Math.max(0, round2(prep.totalCost - oldAllocsCost));
+
+    const newAllocs = prep.batchAllocations.map((a) => {
+      if (a.batchId !== batchId) return a;
+      changed = true;
+      return {
+        ...a,
+        unitPriceSnapshot: newUnitPrice,
+        cost: round2(a.qty * newUnitPrice),
+      };
+    });
+
+    if (changed) {
+      updated.push({
+        ...prep,
+        batchAllocations: newAllocs,
+        totalCost: round2(newAllocs.reduce((s, x) => s + x.cost, 0) + extraFallbackCost),
+      });
+    }
+  }
+
+  return updated;
 }
 
 /** Total remaining stock & inventory asset value for an item */

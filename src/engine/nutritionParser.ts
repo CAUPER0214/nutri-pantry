@@ -90,20 +90,33 @@ export function parseChineseNutritionText(rawText: string): ParsedNutritionLabel
   const protein = proteinRaw !== undefined ? round1(proteinRaw * normFactor) : undefined;
   if (protein !== undefined) detectedFields.push(`蛋白质 ${protein}g`);
 
-  // Match total fat without accidentally matching saturated/trans fat
-  const fatMatch = text.match(/(?<![饱和反式])脂肪\s*(\d+(?:\.\d+)?)\s*(?:克|g)?/i);
+  // Match total fat without accidentally matching saturated/trans fat (even when OCR inserts spaces)
+  const textWithoutSubFats = text
+    .replace(/(?:饱和|反式)\s*脂肪(?:酸)?\s*\d+(?:\.\d+)?\s*(?:克|g)?/gi, ' ')
+    .replace(/不饱和\s*脂肪(?:酸)?\s*\d+(?:\.\d+)?\s*(?:克|g)?/gi, ' ');
+  const fatMatch = textWithoutSubFats.match(/脂肪\s*(\d+(?:\.\d+)?)\s*(?:克|g)?/i);
   const fat = fatMatch ? round1(parseFloat(fatMatch[1]) * normFactor) : undefined;
   if (fat !== undefined) detectedFields.push(`脂肪 ${fat}g`);
 
-  const carbsRaw = extract(/碳水(?:化合物)?\s*(\d+(?:\.\d+)?)\s*(?:克|g)?/i);
+  const carbsRaw = extract(/(?:总)?碳水(?:化合物)?\s*(\d+(?:\.\d+)?)\s*(?:克|g)?/i);
   const carbs = carbsRaw !== undefined ? round1(carbsRaw * normFactor) : undefined;
   if (carbs !== undefined) detectedFields.push(`碳水 ${carbs}g`);
 
   // 4. Micros
-  const satFatRaw = extract(/饱和脂肪(?:酸)?\s*(\d+(?:\.\d+)?)\s*(?:克|g)?/i);
+  const satFatRaw = extract(/饱和\s*脂肪(?:酸)?\s*(\d+(?:\.\d+)?)\s*(?:克|g)?/i);
   if (satFatRaw !== undefined) {
     micros.satFat = round1(satFatRaw * normFactor);
     detectedFields.push(`饱和脂肪 ${micros.satFat}g`);
+  }
+
+  const omega3Mg = extract(/(?:omega[-\s]*3|ω[-\s]*3|epa\s*\+\s*dha|α[-\s]*亚麻酸)\s*(\d+(?:\.\d+)?)\s*(?:毫克|mg)/i);
+  const omega3G = extract(/(?:omega[-\s]*3|ω[-\s]*3|epa\s*\+\s*dha|α[-\s]*亚麻酸)\s*(\d+(?:\.\d+)?)\s*(?:克|g)/i);
+  if (omega3G !== undefined) {
+    micros.omega3 = round1(omega3G * normFactor);
+    detectedFields.push(`Omega-3 ${micros.omega3}g`);
+  } else if (omega3Mg !== undefined) {
+    micros.omega3 = Math.round((omega3Mg / 1000) * normFactor * 100) / 100;
+    detectedFields.push(`Omega-3 ${micros.omega3}g`);
   }
 
   const fiberRaw = extract(/膳食纤维\s*(\d+(?:\.\d+)?)\s*(?:克|g)?/i);

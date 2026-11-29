@@ -1,28 +1,59 @@
-import React, { createContext, useCallback, useContext, useState } from 'react';
-import { Check } from 'lucide-react';
+import React, { createContext, useCallback, useContext, useRef, useState } from 'react';
+import { Check, RotateCcw } from 'lucide-react';
+
+export interface ToastAction {
+  label: string;
+  onClick: () => void | Promise<void>;
+}
 
 interface ToastItem {
   id: number;
   message: string;
   tone: 'success' | 'warm' | 'danger';
+  action?: ToastAction;
 }
 
 interface ToastContextValue {
-  showToast: (message: string, tone?: 'success' | 'warm' | 'danger') => void;
+  showToast: (
+    message: string,
+    tone?: 'success' | 'warm' | 'danger',
+    action?: ToastAction
+  ) => void;
 }
 
 const ToastContext = createContext<ToastContextValue>({ showToast: () => {} });
 
 export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [toast, setToast] = useState<ToastItem | null>(null);
+  const timerRef = useRef<number | null>(null);
 
-  const showToast = useCallback((message: string, tone: 'success' | 'warm' | 'danger' = 'success') => {
-    const id = Date.now();
-    setToast({ id, message, tone });
-    window.setTimeout(() => {
-      setToast((curr) => (curr?.id === id ? null : curr));
-    }, 1800);
+  const dismiss = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setToast(null);
   }, []);
+
+  const showToast = useCallback(
+    (
+      message: string,
+      tone: 'success' | 'warm' | 'danger' = 'success',
+      action?: ToastAction
+    ) => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+      const id = Date.now() + Math.random();
+      setToast({ id, message, tone, action });
+      const duration = action ? 4500 : 2000;
+      timerRef.current = window.setTimeout(() => {
+        setToast((curr) => (curr?.id === id ? null : curr));
+        timerRef.current = null;
+      }, duration);
+    },
+    []
+  );
 
   const badgeColor =
     toast?.tone === 'danger'
@@ -37,13 +68,32 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       {toast && (
         <div
           key={toast.id}
-          className="fixed top-4 left-1/2 z-[100] animate-toast pointer-events-none"
+          className="fixed safe-toast-top left-1/2 z-[100] animate-toast max-w-[92vw]"
         >
-          <div className="flex items-center gap-2 px-4 py-2.5 rounded-full bg-[#1C1C1E]/95 dark:bg-white/95 text-white dark:text-[#1C1C1E] shadow-xl text-[13px] font-semibold whitespace-nowrap">
-            <span className={`w-5 h-5 rounded-full ${badgeColor} text-white flex items-center justify-center shrink-0`}>
+          <div className="liquid-glass-pill flex items-center gap-2 px-3.5 py-2 rounded-full text-[#1C1C1E] dark:text-white text-[13px] font-semibold">
+            <span
+              className={`w-5 h-5 rounded-full ${badgeColor} text-white flex items-center justify-center shrink-0`}
+            >
               <Check className="w-3 h-3 stroke-[3]" />
             </span>
-            <span>{toast.message}</span>
+            <span className="truncate">{toast.message}</span>
+            {toast.action && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const fn = toast.action?.onClick;
+                  dismiss();
+                  if (fn) {
+                    await fn();
+                    showToast('已撤回操作', 'warm');
+                  }
+                }}
+                className="tap-feedback shrink-0 ml-1 px-2.5 py-1 rounded-full bg-[#FA114F] text-white text-[11px] font-bold inline-flex items-center gap-1 leading-none"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>{toast.action.label}</span>
+              </button>
+            )}
           </div>
         </div>
       )}

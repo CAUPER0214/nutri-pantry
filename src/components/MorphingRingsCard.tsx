@@ -11,63 +11,86 @@ interface MorphingRingsCardProps {
   onToggleViewMode: () => void;
 }
 
-/**
- * Counter-Clockwise Unrolling Path (Bottom-Anchored -> Unfurls Counter-Clockwise into Flat Bar):
- *  t = 0: Perfect concentric circle starting at 6 o'clock (cx, cy + r), sweeping COUNTER-CLOCKWISE (right -> up -> left -> down).
- *  0 < t < 1: Left portion [0..t] lays flat horizontally while remaining tail [t..1] uncurls COUNTER-CLOCKWISE upward-right.
- *  t = 1: Crisp straight horizontal progress bar from barXStart to barXStart + barWidth at y = barY.
- */
-function buildCounterClockwiseUnrollPath(
-  cx: number,
-  cy: number,
-  r: number,
-  barXStart: number,
-  barWidth: number,
-  barY: number,
-  fraction: number,
-  t: number
-): string {
-  const clampedFrac = Math.max(0.015, Math.min(1, fraction));
-  const steps = Math.max(18, Math.round(54 * clampedFrac));
-  const maxAngle = Math.PI * 2 * 0.996;
-
-  // Delay vertical lift slightly (t^1.6) so the counter-clockwise coil stays 100% inside the SVG bounds at every frame
-  const ax = cx + (barXStart - cx) * t;
-  const ay = cy + r + (barY - (cy + r)) * Math.pow(t, 1.6);
-
-  const uFlat = t;
-  const rCoil = r * (1 - 0.14 * t);
-  const hingeX = ax + uFlat * barWidth;
-
-  let d = '';
-  for (let i = 0; i <= steps; i++) {
-    const u = (i / steps) * clampedFrac;
-    let x: number;
-    let y: number;
-
-    if (u <= uFlat) {
-      x = ax + u * barWidth;
-      y = ay;
-    } else {
-      const rem = u - uFlat;
-      const theta = rem * maxAngle;
-      // Counter-clockwise sweep from 6 o'clock: +sin(theta) rightward, - (1 - cos(theta)) upward
-      x = hingeX + rCoil * Math.sin(theta);
-      y = ay - rCoil * (1 - Math.cos(theta));
-    }
-
-    d += i === 0 ? `M ${x.toFixed(2)} ${y.toFixed(2)}` : ` L ${x.toFixed(2)} ${y.toFixed(2)}`;
-  }
-
-  return d;
+function clamp01(x: number): number {
+  return Math.max(0, Math.min(1, x));
 }
 
 function easeOutCubic(x: number): number {
   return 1 - Math.pow(1 - x, 3);
 }
 
-function easeInOutCubic(x: number): number {
-  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+/** Silky quintic-like smooth S-curve for fluid zero-jerk ring <-> bar morphing */
+function easeInOutQuart(x: number): number {
+  return x < 0.5 ? 8 * x * x * x * x : 1 - Math.pow(-2 * x + 2, 4) / 2;
+}
+
+const RING_RADII = [68, 54, 40, 26] as const;
+const BAR_YS = [46, 112, 178, 244] as const;
+const SVG_W = 340;
+const SVG_H = 268;
+const CX = 78;
+const CY = 134;
+const BAR_X_START = 10;
+const BAR_WIDTH = 320;
+const BAR_X_END = BAR_X_START + BAR_WIDTH;
+const MAX_ANGLE = Math.PI * 2 * 0.996;
+
+/**
+ * Pure Synchronized Concentric Constant-Curvature Arc Morph:
+ * - ALL 4 rings share the exact same synchronized progress `t` (no stagger).
+ * - At EVERY frame t in [0, 1], all 4 curves are strictly concentric circular arcs sharing the
+ *   exact same center (rx(t), Cy(t)) with exact radial separation dR(t) = 14 + 52 * t^2.6 >= 14px.
+ *   Since strokeWidth <= 11.5px < 14px, collision or crossing between ANY two rings is
+ *   MATHEMATICALLY IMPOSSIBLE at every point of every frame!
+ * - Direction: right end (u = 1) converges cleanly to 12 o'clock top; left end (u = 0) sweeps
+ *   from left downward counter-clockwise (9 -> 6 -> 3 -> 12 o'clock) into perfect concentric rings.
+ */
+function buildSynchronizedConcentricArcPath(
+  ringIdx: number,
+  fraction: number,
+  t: number
+): string {
+  const clampedFrac = Math.max(0.015, Math.min(1, fraction));
+  const steps = Math.max(24, Math.round(64 * clampedFrac));
+
+  const tSpread = Math.pow(t, 2.6);
+  const dR = 14 + (66 - 14) * tSpread; // Exact spacing between adjacent curves >= 14px everywhere
+  const bell = Math.sin(Math.PI * t);
+  const lift = 34 * Math.sin(Math.PI * Math.pow(t, 0.72));
+
+  const ry0 = (CY - RING_RADII[0]) * (1 - tSpread) + BAR_YS[0] * tSpread - lift;
+  const ryk = ry0 + ringIdx * dR;
+
+  const rx = CX + (BAR_X_END - CX) * Math.pow(t, 0.36);
+  const theta0 = MAX_ANGLE * Math.pow(1 - t, 1.7);
+
+  const elasticScale = 1 - 0.18 * bell;
+  const L0 = (MAX_ANGLE * RING_RADII[0] * (1 - t) + BAR_WIDTH * t) * elasticScale;
+  const Lk = (MAX_ANGLE * RING_RADII[ringIdx] * (1 - t) + BAR_WIDTH * t) * elasticScale;
+
+  let d = '';
+  if (theta0 < 1e-4) {
+    // Crisp flat horizontal bar at t = 1
+    const xStart = rx - Lk;
+    const xEnd = rx - (1 - clampedFrac) * Lk;
+    return `M ${xStart.toFixed(2)} ${ryk.toFixed(2)} L ${xEnd.toFixed(2)} ${ryk.toFixed(2)}`;
+  }
+
+  // Common concentric center (rx, Cy) shared across all 4 rings
+  const R0 = Math.max(L0 / theta0, 3 * dR + 24);
+  const Cy = ry0 + R0;
+  const Rk = Cy - ryk;
+
+  for (let i = 0; i <= steps; i++) {
+    const u = (i / steps) * clampedFrac;
+    const s = 1 - u; // s = 0 at right end (12 o'clock), s = 1 at left end
+    const th = Math.min(MAX_ANGLE, (s * Lk) / Rk);
+    const x = rx - Rk * Math.sin(th);
+    const y = Cy - Rk * Math.cos(th);
+    d += i === 0 ? `M ${x.toFixed(2)} ${y.toFixed(2)}` : ` L ${x.toFixed(2)} ${y.toFixed(2)}`;
+  }
+
+  return d;
 }
 
 function useAnimatedTuple(target: [number, number, number, number], duration = 520) {
@@ -127,12 +150,12 @@ export const MorphingRingsCard: React.FC<MorphingRingsCardProps> = ({
     const startT = morphRef.current;
     if (Math.abs(targetT - startT) < 0.001) return;
 
-    const duration = 560;
+    const duration = 640;
     const startTime = performance.now();
 
     const tick = (now: number) => {
       const raw = Math.min(1, (now - startTime) / duration);
-      const eased = easeInOutCubic(raw);
+      const eased = easeInOutQuart(raw);
       const nextT = startT + (targetT - startT) * eased;
       morphRef.current = nextT;
       setMorphT(nextT);
@@ -169,15 +192,14 @@ export const MorphingRingsCard: React.FC<MorphingRingsCardProps> = ({
   const metrics = [
     {
       key: 'kcal',
-      label: '今日摄入热量',
+      label: '摄入热量',
       short: '热量',
       value: Math.round(animKcal),
       target: targets.targetIntakeKcal,
       unit: 'kcal',
       color: calColor,
       frac: calFrac,
-      radius: 68,
-      barY: 46,
+      barY: BAR_YS[0],
       hintLabel: actualDeficit >= 0 ? '缺口' : '超消耗',
       hintNum: actualDeficit >= 0 ? `-${actualDeficit}` : `+${Math.abs(actualDeficit)}`,
       hintUnit: 'kcal',
@@ -192,8 +214,7 @@ export const MorphingRingsCard: React.FC<MorphingRingsCardProps> = ({
       unit: 'g',
       color: '#FF6B35',
       frac: targets.targetProteinG > 0 ? animProtein / targets.targetProteinG : 0,
-      radius: 54,
-      barY: 112,
+      barY: BAR_YS[1],
       hintLabel: targets.targetProteinG - animProtein > 0 ? '还差' : '已达标',
       hintNum:
         targets.targetProteinG - animProtein > 0
@@ -211,8 +232,7 @@ export const MorphingRingsCard: React.FC<MorphingRingsCardProps> = ({
       unit: 'g',
       color: '#FFB300',
       frac: targets.targetCarbsG > 0 ? animCarbs / targets.targetCarbsG : 0,
-      radius: 40,
-      barY: 178,
+      barY: BAR_YS[2],
       hintLabel: targets.targetCarbsG - animCarbs >= 0 ? '剩余' : '超出',
       hintNum: `${Math.round(Math.abs(targets.targetCarbsG - animCarbs))}`,
       hintUnit: 'g',
@@ -227,8 +247,7 @@ export const MorphingRingsCard: React.FC<MorphingRingsCardProps> = ({
       unit: 'g',
       color: '#34C759',
       frac: targets.targetFatG > 0 ? animFat / targets.targetFatG : 0,
-      radius: 26,
-      barY: 244,
+      barY: BAR_YS[3],
       hintLabel: targets.targetFatG - animFat >= 0 ? '剩余' : '超出',
       hintNum: `${Math.round(Math.abs(targets.targetFatG - animFat))}`,
       hintUnit: 'g',
@@ -236,20 +255,12 @@ export const MorphingRingsCard: React.FC<MorphingRingsCardProps> = ({
     },
   ];
 
-  // Generous 268px stage so bar labels have crisp ~14px separation above each bar
-  const svgW = 340;
-  const svgH = 268;
-  const cx = 78;
-  const cy = 134;
-  const barXStart = 10;
-  const barWidth = 320;
-  const strokeW = 10 + morphT * 1.5;
+  const strokeW = 10 + morphT * 1.2;
+  const ringLegendOpacity = clamp01(1 - morphT * 2.8);
+  const barLabelOpacity = clamp01((morphT - 0.62) / 0.38);
 
-  const ringLegendOpacity = Math.max(0, 1 - morphT * 2.4);
-  const barLabelOpacity = Math.max(0, (morphT - 0.52) / 0.48);
-
-  const targetMarkerX = barXStart + Math.min(0.95, targets.targetIntakeKcal / calScaleMax) * barWidth;
-  const expendMarkerX = barXStart + Math.min(0.98, targets.expenditureKcal / calScaleMax) * barWidth;
+  const targetMarkerX = BAR_X_START + Math.min(0.95, targets.targetIntakeKcal / calScaleMax) * BAR_WIDTH;
+  const expendMarkerX = BAR_X_START + Math.min(0.98, targets.expenditureKcal / calScaleMax) * BAR_WIDTH;
 
   const groupedMicros = [
     { id: 'gut', label: '肠道与控食欲' },
@@ -267,12 +278,16 @@ export const MorphingRingsCard: React.FC<MorphingRingsCardProps> = ({
             今日核心营养看板
           </span>
           <span className="text-[11px] leading-none px-2 py-1 rounded-full bg-black/[0.06] dark:bg-white/[0.12] text-[#1C1C1E] dark:text-white font-medium">
-            {targets.expenditureSource === 'watch' ? '手表实测' : '科学公式'}
+            {targets.expenditureSource === 'watch'
+              ? '手表实测'
+              : targets.expenditureSource === 'adaptive'
+                ? '自适应实测'
+                : '科学公式'}
           </span>
         </div>
       </div>
 
-      {/* Unified Counter-Clockwise Unrolling Morph Stage */}
+      {/* Synchronized Zero-Collision Concentric Arc Morph Stage */}
       <div
         role="button"
         tabIndex={0}
@@ -280,14 +295,14 @@ export const MorphingRingsCard: React.FC<MorphingRingsCardProps> = ({
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') onToggleViewMode();
         }}
-        className="relative cursor-pointer select-none tap-feedback"
-        style={{ height: `${svgH}px` }}
+        className="relative w-full cursor-pointer select-none tap-feedback"
+        style={{ aspectRatio: `${SVG_W} / ${SVG_H}` }}
       >
-        <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-full overflow-visible">
-          {metrics.map((m) => (
+        <svg viewBox={`0 0 ${SVG_W} ${SVG_H}`} className="w-full h-full overflow-visible">
+          {metrics.map((m, idx) => (
             <g key={m.key}>
               <path
-                d={buildCounterClockwiseUnrollPath(cx, cy, m.radius, barXStart, barWidth, m.barY, 1, morphT)}
+                d={buildSynchronizedConcentricArcPath(idx, 1, morphT)}
                 fill="none"
                 stroke={m.color}
                 strokeOpacity={0.18}
@@ -295,7 +310,7 @@ export const MorphingRingsCard: React.FC<MorphingRingsCardProps> = ({
                 strokeLinecap="round"
               />
               <path
-                d={buildCounterClockwiseUnrollPath(cx, cy, m.radius, barXStart, barWidth, m.barY, m.frac, morphT)}
+                d={buildSynchronizedConcentricArcPath(idx, m.frac, morphT)}
                 fill="none"
                 stroke={m.color}
                 strokeWidth={strokeW}
@@ -335,7 +350,7 @@ export const MorphingRingsCard: React.FC<MorphingRingsCardProps> = ({
             className="absolute top-0 right-0 bottom-0 left-[47%] flex flex-col justify-center gap-3 pl-2 pointer-events-none"
             style={{
               opacity: ringLegendOpacity,
-              transform: `translateX(${morphT * 22}px)`,
+              transform: `translateX(${(1 - ringLegendOpacity) * 18}px)`,
             }}
           >
             {metrics.map((m) => (
@@ -372,7 +387,7 @@ export const MorphingRingsCard: React.FC<MorphingRingsCardProps> = ({
           </div>
         )}
 
-        {/* Enlarged Bar Headers cleanly separated above each bar */}
+        {/* Synchronized Bar Headers cleanly separated above each bar */}
         {barLabelOpacity > 0.01 && (
           <div
             className="absolute inset-0 pointer-events-none"
@@ -384,25 +399,29 @@ export const MorphingRingsCard: React.FC<MorphingRingsCardProps> = ({
             {metrics.map((m) => (
               <div
                 key={m.key}
-                className="absolute left-2 right-2 flex items-baseline justify-between"
-                style={{ top: `${((m.barY - 35) / svgH) * 100}%` }}
+                className="absolute left-2 right-2 flex items-baseline justify-between gap-2"
+                style={{ top: `${((m.barY - 36) / SVG_H) * 100}%` }}
               >
-                <span className="flex items-baseline gap-1.5">
+                <span className="flex items-baseline gap-1.5 min-w-0">
                   <span
                     className="w-2.5 h-2.5 rounded-full self-center shrink-0"
                     style={{ backgroundColor: m.color }}
                   />
-                  <span className="text-[14px] font-semibold text-[#1C1C1E] dark:text-white">
+                  <span className="text-[13.5px] font-semibold text-[#1C1C1E] dark:text-white shrink-0">
                     {m.label}
                   </span>
-                  <span className="text-[16px] tabular-nums font-bold font-rounded" style={{ color: m.color }}>
+                  <span
+                    className="text-[15.5px] tabular-nums font-bold font-rounded shrink-0"
+                    style={{ color: m.color }}
+                  >
                     {m.value}
                   </span>
-                  <span className="text-[12px] font-normal text-[#1C1C1E]/65 dark:text-white/75 tabular-nums">
-                    / {m.target} {m.unit}
+                  <span className="text-[11.5px] font-normal text-[#1C1C1E]/65 dark:text-white/75 tabular-nums truncate">
+                    /{m.target}
+                    {m.unit === 'kcal' ? '' : m.unit}
                   </span>
                 </span>
-                <span className="text-[13px] font-semibold tabular-nums text-[#1C1C1E] dark:text-white">
+                <span className="text-[12.5px] font-semibold tabular-nums text-[#1C1C1E] dark:text-white shrink-0">
                   {m.hintLabel}{' '}
                   {m.hintNum && (
                     <span style={{ color: m.hintColor }}>
@@ -418,8 +437,14 @@ export const MorphingRingsCard: React.FC<MorphingRingsCardProps> = ({
       </div>
 
       {/* Bottom Reference Strip */}
-      <div className="flex items-center justify-between text-[12px] text-[#1C1C1E]/75 dark:text-white/80 tabular-nums mt-2 px-1">
-        <span>目标缺口 -{targets.targetDeficitKcal} kcal</span>
+      <div className="flex items-center justify-between text-[12px] text-[#1C1C1E]/80 dark:text-white/85 tabular-nums mt-2 px-1">
+        <span>
+          {targets.targetDeficitKcal > 0
+            ? `目标缺口 -${targets.targetDeficitKcal} kcal`
+            : targets.targetDeficitKcal < 0
+              ? `目标盈余 +${Math.abs(targets.targetDeficitKcal)} kcal`
+              : '目标热量平衡'}
+        </span>
         <span>今日总消耗 {targets.expenditureKcal} kcal</span>
       </div>
 
